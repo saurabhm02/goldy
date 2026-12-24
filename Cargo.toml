@@ -1,0 +1,27 @@
+[package]
+name = "ay"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+tokio = {
+    version = "1",
+    features = [
+        "macros",
+        "rt-multi-thread",
+        "fs",
+        "time"
+    ]
+}
+serde = {version="1.0.229", features=["derive"]}
+serde_json="1.0.157"
+serde_yaml = "0.9"
+
+anyhow="1.0.105"
+async-openai = { version = "0.43", features = ["chat-completion"] }
+dotenvy = "0.15"
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
+async-trait = "0.1"
+thiserror = "2"
+chrono = { version = "0.4", features = ["clock", "serde"] }
