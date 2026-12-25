@@ -16,6 +16,7 @@ use crate::llm::LLMClient;
 use crate::prompts::system::system_prompt;
 use crate::skills::Skill;
 
+use crate::tools::ask_user::AskUserTool;
 use crate::tools::{
     registry::ToolRegistry,
     fs_policy::ApprovedRoots,
@@ -95,14 +96,14 @@ async fn main() -> anyhow::Result<()> {
 
     registry.register(AskUserTool)?;
 
-    // 5. Initialize LLM
+    // 5. Initializing the LLM instance
     let llm = LLMClient::new(
         "openrouter/free".to_string(),
         None,
         None,
     );
 
-    // 6. Run agent
+    // 6. run agent
     let answer = agent::run(&llm, &registry, messages).await?;
 
     println!("\nGoldy:\n{answer}");
