@@ -1,6 +1,8 @@
 
+use std::any;
+
 use async_openai::{
-    Client, config::OpenAIConfig, types::chat::{ChatCompletionMessageToolCalls, ChatCompletionRequestAssistantMessageArgs, ChatCompletionRequestMessage, ChatCompletionResponseMessage, CreateChatCompletionRequestArgs}
+    Client, config::OpenAIConfig, types::chat::{ChatCompletionMessageToolCalls, ChatCompletionRequestAssistantMessageArgs, ChatCompletionRequestMessage, ChatCompletionResponseMessage, ChatCompletionTools, CreateChatCompletionRequestArgs}
 };
 use tracing::{debug, info, instrument};
 
@@ -32,70 +34,63 @@ impl LLMClient {
 
 
 
-    #[instrument(skip(self, messages), fields(model = %self.model, msg_count = messages.len()))]
-    pub async fn query(&self,  messages: Vec<ChatCompletionRequestMessage>) -> anyhow::Result<ChatCompletionResponseMessage> {
-        let mut req = CreateChatCompletionRequestArgs::default();
+    pub async fn query(
+        &self,
+        messages: Vec<ChatCompletionRequestMessage>,
+        tools: Vec<ChatCompletionTools>,
+    ) -> anyhow::Result<ChatCompletionResponseMessage> {
+        self.complete(messages, Some(tools)).await
+    }
 
-        req.model(&self.model).messages(messages);
-        // println!("req: {:?}", req);
 
-        let res = self.client
-                                                    .chat()
-                                                    .create(req.build()?)
-                                                    .await?;                    
-        let message = res
-                                                    .choices
-                                                    .into_iter()
-                                                    .next()
-                                                    .ok_or_else(|| anyhow::anyhow!("no choices returned from the ai"))?
-                                                    .message;   
+    #[instrument(
+        skip(self, messages, tools),
+        fields(
+            model = %self.model,
+            msg_count = messages.len(),
+            has_tools = tools.is_some()
+        )
+    )]
+    async fn complete(
+        &self,
+        messages: Vec<ChatCompletionRequestMessage>,
+        tools: Option<Vec<ChatCompletionTools>>,
+    ) -> anyhow::Result<ChatCompletionResponseMessage> {
+        let mut request = CreateChatCompletionRequestArgs::default();
 
-        let usage = res.usage.as_ref();
-        let input_tokens = usage.map_or(0, |u| u.prompt_tokens);
-        let output_tokens = usage.map_or(0, |u| u.completion_tokens);
+
+        request.model(&self.model).messages(messages);
+        
+       if let Some(tools) = tools {
+            request
+                .tools(tools)
+                .parallel_tool_calls(false);
+        }
+
+        let response = self.client.chat().create(request.build()?).await?;
+
+        let input_tokens = response.usage.as_ref().map_or(0, |usage| usage.prompt_tokens);
+        let output_tokens = response.usage.as_ref().map_or(0, |usage| usage.completion_tokens);
+
+
+        let message = response.choices.into_iter().next().ok_or_else(|| {
+                anyhow::anyhow!("No choices returned by the model")
+            })?
+            .message;
 
         info!(
-            resolved_model = %res.model,
+            response_model = %&response.model,
             input_tokens,
             output_tokens,
             has_tool_calls = message.tool_calls.is_some(),
             "LLM completion received"
         );
 
-        debug!(response_content = ?message.content, "Raw assistant message");
+        debug!(
+            response_content = ?message.content,
+            "Assistant response"
+        );
+
         Ok(message)
-    }
-
-
-    #[instrument(skip(self, messages))]
-    pub async fn agent(&self, mut messages: Vec<ChatCompletionRequestMessage>) -> anyhow::Result<String> {
-
-        let max_turn = std::env::var("MAX_TURN").ok().and_then(|v| v.parse().ok()).unwrap_or(100);
-        for _ in 0..max_turn {
-            let res = self.query(messages.clone()).await?;
-
-            let mut assisteant_builder = ChatCompletionRequestAssistantMessageArgs::default();
-
-            if let Some(connect) = &res.content {
-                assisteant_builder.content(connect.clone());
-            }
-            if let Some(tool_calls) = &res.tool_calls {
-                assisteant_builder.tool_calls(tool_calls.clone());
-            }
-
-            messages.push(assisteant_builder.build()?.into());
-
-            if let Some(tool_calls) = &res.tool_calls {
-                for tc in tool_calls {
-                    if let ChatCompletionMessageToolCalls::Function(call) = tc {
-                        
-                    }
-                }
-            }
-
-
-            return Ok(res.content.unwrap_or_default());
-        }
-        anyhow::bail!("Agent exceeded max turns ({max_turn})")
     }
 }
