@@ -1,45 +1,47 @@
-use std::io::{self, Write};
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use thiserror::Error;
+
+use crate::interaction::{InteractionError, UserInteraction, UserQuestion};
 
 use crate::tools::Tool;
 
-
-
 #[derive(Debug, Deserialize)]
-pub struct AskUserArgs{
+#[serde(deny_unknown_fields)]
+pub struct AskUserArgs {
     pub question: String,
     pub choices: Option<Vec<String>>,
 }
-
 
 #[derive(Debug, Serialize)]
 pub struct AskUserOutput {
     pub answer: String,
     pub selected_choice: Option<String>,
 }
-#[derive(Debug, Error)]
-pub enum AskUserError {
-    #[error("Failed to read user input: {0}")]
-    Io(#[from] io::Error),
-
-    #[error("Interactive input task failed: {0}")]
-    Worker(#[from] tokio::task::JoinError),
-
-    #[error("No input received. The input stream may be closed.")]
-    InputClosed,
-
-    #[error("Question cannot be empty.")]
-    EmptyQuestion,
-
-    #[error("A maximum of 10 choices is supported.")]
-    TooManyChoices,
+pub struct AskUserTool {
+    interaction: Arc<dyn UserInteraction>,
 }
 
-pub struct AskUserTool;
+#[derive(Debug, Error)]
+pub enum AskUserError {
+    #[error("Question cannot be empty")]
+    EmptyQuestion,
+
+    #[error("A maximum of 10 choices is supported")]
+    TooManyChoices,
+
+    #[error(transparent)]
+    Interaction(#[from] InteractionError),
+}
+
+impl AskUserTool {
+    pub fn new(interaction: Arc<dyn UserInteraction>) -> Self {
+        Self { interaction }
+    }
+}
 
 #[async_trait]
 impl Tool for AskUserTool {
@@ -47,18 +49,16 @@ impl Tool for AskUserTool {
     type Output = AskUserOutput;
     type Error = AskUserError;
 
-
-    fn name(&self) -> &'static str{
+    fn name(&self) -> &'static str {
         "ask_user"
     }
 
     fn description(&self) -> &'static str {
-        "Ask the user a question when clarification, preferences, or missing information are needed. \
-         You may optionally provide choices. Do not use this tool as the security approval mechanism \
-         for sensitive operations; runtime permission policies handle those."
+        "Ask the user a question when clarification or missing information is needed. \
+         Optionally provide choices. Do not use this tool to authorize sensitive actions."
     }
 
-    fn parameters(&self) -> Value{
+    fn parameters(&self) -> Value {
         json!({
             "type": "object",
             "properties": {
@@ -72,7 +72,7 @@ impl Tool for AskUserTool {
                         "type": "string"
                     },
                     "maxItems": 10,
-                    "description": "Optional choices the user can select."
+                    "description": "Optional choices for the user."
                 }
             },
             "required": ["question"],
@@ -80,9 +80,7 @@ impl Tool for AskUserTool {
         })
     }
 
-
-    async fn call( &self, args: Self::Args ) -> Result<Self::Output, Self::Error> {
-
+    async fn call(&self, args: Self::Args) -> Result<Self::Output, Self::Error> {
         if args.question.trim().is_empty() {
             return Err(AskUserError::EmptyQuestion);
         }
@@ -93,52 +91,17 @@ impl Tool for AskUserTool {
             return Err(AskUserError::TooManyChoices);
         }
 
-        let question = args.question;
-        let display_choices = choices.clone();
-
-        let answer = tokio::task::spawn_blocking(move || {
-            let mut stdout = io::stdout().lock();
-
-            writeln!(stdout, "\nGoldy needs your input:")?;
-            writeln!(stdout, "{}", question)?;
-
-            for (index, choice) in display_choices.iter().enumerate() {
-                writeln!(stdout, "{}. {}", index + 1, choice)?;
-            }
-
-            write!(stdout, "> ")?;
-            stdout.flush()?;
-
-            let mut answer = String::new();
-
-            let bytes = io::stdin().read_line(&mut answer)?;
-
-            if bytes == 0 {
-                return Err(AskUserError::InputClosed);
-            }
-
-            Ok::<String, AskUserError>(answer.trim().to_string())
-
-        })
-        .await??;
-
-        let selected_choice = answer
-            .parse::<usize>()
-            .ok()
-            .and_then(|number| number.checked_sub(1))
-            .and_then(|index| choices.get(index))
-            .cloned()
-            .or_else(|| {
-                choices
-                    .iter()
-                    .find(|choice| choice.eq_ignore_ascii_case(&answer))
-                    .cloned()
-            });
-
+        let response = self
+            .interaction
+            .ask_question(UserQuestion {
+                question: args.question,
+                choices,
+            })
+            .await?;
 
         Ok(AskUserOutput {
-            answer,
-            selected_choice,
+            answer: response.answer,
+            selected_choice: response.selected_choice,
         })
     }
 }

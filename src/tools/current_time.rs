@@ -1,4 +1,4 @@
-use std::{convert::Infallible};
+use std::convert::Infallible;
 
 use async_trait::async_trait;
 use chrono::{Local, Utc};
@@ -7,10 +7,8 @@ use serde_json::{Value, json};
 
 use crate::tools::Tool;
 
-
 #[derive(Debug, Deserialize)]
 pub struct EmptyArgs {}
-
 
 #[derive(Debug, Serialize)]
 pub struct CurrentTimeOutput {
@@ -19,18 +17,15 @@ pub struct CurrentTimeOutput {
     pub unix_timestamp: i64,
 }
 
-
 pub struct GetCurrentTimeTool;
 
-
 #[async_trait]
-impl Tool for GetCurrentTimeTool{
-
+impl Tool for GetCurrentTimeTool {
     type Args = EmptyArgs;
     type Output = CurrentTimeOutput;
     type Error = Infallible;
 
-    fn name(&self) -> &'static str{
+    fn name(&self) -> &'static str {
         "get_current_time"
     }
 
@@ -39,7 +34,6 @@ impl Tool for GetCurrentTimeTool{
     }
 
     fn parameters(&self) -> Value {
-
         json!({
             "type": "object",
             "properties": {},
@@ -48,15 +42,14 @@ impl Tool for GetCurrentTimeTool{
         })
     }
 
-    async fn call(
-        &self,
-        _args: Self::Args,
-    ) -> Result<Self::Output, Self::Error> {
-
+    async fn call(&self, _args: Self::Args) -> Result<Self::Output, Self::Error> {
         let local_time = Local::now();
         let utc_now = Utc::now();
 
-        Ok(CurrentTimeOutput { local_datetime: local_time.to_rfc3339(), utc_datetime: utc_now.to_rfc3339(), unix_timestamp: local_time.timestamp() })
-
+        Ok(CurrentTimeOutput {
+            local_datetime: local_time.to_rfc3339(),
+            utc_datetime: utc_now.to_rfc3339(),
+            unix_timestamp: local_time.timestamp(),
+        })
     }
 }

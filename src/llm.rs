@@ -1,25 +1,35 @@
-
-use std::any;
+use anyhow::{Context, Result};
+use serde_json::Value;
 
 use async_openai::{
-    Client, config::OpenAIConfig, types::chat::{ChatCompletionMessageToolCalls, ChatCompletionRequestAssistantMessageArgs, ChatCompletionRequestMessage, ChatCompletionResponseMessage, ChatCompletionTools, CreateChatCompletionRequestArgs}
+    Client,
+    config::OpenAIConfig,
+    types::chat::{
+        ChatCompletionRequestMessage, ChatCompletionResponseMessage, ChatCompletionTools,
+        CreateChatCompletionRequestArgs,
+    },
 };
+
 use tracing::{debug, info, instrument};
 
-
-
-pub struct LLMClient{
+pub struct LLMClient {
     client: Client<OpenAIConfig>,
     model: String,
 }
 
 impl LLMClient {
-    pub fn new(model: impl Into<String> , base_url: Option<String>, api_key: Option<String>) -> Self {
-
+    pub fn new(
+        model: impl Into<String>,
+        base_url: Option<String>,
+        api_key: Option<String>,
+    ) -> Self {
         let mut config = OpenAIConfig::new();
         let base_url = std::env::var("AI_BASE_URL").ok().or(base_url);
         let api_key = std::env::var("AI_API_KEY").ok().or(api_key);
-        let model = std::env::var("AI_MODEL").ok().or(model.into().into()).expect("model is not found");
+        let model = std::env::var("AI_MODEL")
+            .ok()
+            .or(model.into().into())
+            .expect("model is not found");
 
         if let Some(ref url) = base_url {
             config = config.with_api_base(url);
@@ -29,10 +39,11 @@ impl LLMClient {
         }
         info!(model = %model, has_base_url = base_url.is_some(), "LLM Client initialized!");
 
-        Self { client: Client::with_config(config), model: model.into() }
+        Self {
+            client: Client::with_config(config),
+            model: model.into(),
+        }
     }
-
-
 
     pub async fn query(
         &self,
@@ -41,7 +52,6 @@ impl LLMClient {
     ) -> anyhow::Result<ChatCompletionResponseMessage> {
         self.complete(messages, Some(tools)).await
     }
-
 
     #[instrument(
         skip(self, messages, tools),
@@ -55,31 +65,44 @@ impl LLMClient {
         &self,
         messages: Vec<ChatCompletionRequestMessage>,
         tools: Option<Vec<ChatCompletionTools>>,
-    ) -> anyhow::Result<ChatCompletionResponseMessage> {
+    ) -> Result<ChatCompletionResponseMessage> {
         let mut request = CreateChatCompletionRequestArgs::default();
 
-
         request.model(&self.model).messages(messages);
-        
-       if let Some(tools) = tools {
-            request
-                .tools(tools)
-                .parallel_tool_calls(false);
+
+        if let Some(tools) = tools {
+            request.tools(tools).parallel_tool_calls(false);
         }
 
-        let response = self.client.chat().create(request.build()?).await?;
+        let request = request.build()?;
 
-        let input_tokens = response.usage.as_ref().map_or(0, |usage| usage.prompt_tokens);
-        let output_tokens = response.usage.as_ref().map_or(0, |usage| usage.completion_tokens);
+        let response: Value = self.client.chat().create_byot(&request).await?;
 
+        let input_tokens = response
+            .pointer("/usage/prompt_tokens")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
 
-        let message = response.choices.into_iter().next().ok_or_else(|| {
-                anyhow::anyhow!("No choices returned by the model")
-            })?
-            .message;
+        let output_tokens = response
+            .pointer("/usage/completion_tokens")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+
+        let response_model = response
+            .get("model")
+            .and_then(Value::as_str)
+            .unwrap_or(&self.model);
+
+        let message_value = response
+            .pointer("/choices/0/message")
+            .cloned()
+            .context("No assistant message found in LLM response")?;
+
+        let message: ChatCompletionResponseMessage = serde_json::from_value(message_value)
+            .context("Failed to deserialize assistant message")?;
 
         info!(
-            response_model = %&response.model,
+            response_model = %response_model,
             input_tokens,
             output_tokens,
             has_tool_calls = message.tool_calls.is_some(),

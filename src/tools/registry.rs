@@ -1,14 +1,11 @@
 use std::collections::HashMap;
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{Context, Result, anyhow};
 use async_openai::types::chat::{ChatCompletionTool, ChatCompletionTools, FunctionObjectArgs};
 use async_trait::async_trait;
 use serde_json::Value;
 
 use crate::tools::Tool;
-
-
-
 
 #[async_trait]
 trait ErasedTool: Send + Sync {
@@ -19,35 +16,26 @@ trait ErasedTool: Send + Sync {
 
 struct ToolAdapter<T>(T);
 
-
 #[async_trait]
-impl <T: Tool> ErasedTool for ToolAdapter<T> {
-
+impl<T: Tool> ErasedTool for ToolAdapter<T> {
     fn defination(&self) -> Result<ChatCompletionTools> {
         let function = FunctionObjectArgs::default()
-        .name(self.0.name())
-        .description(self.0.description())
-        .parameters(self.0.parameters())
-        .build()?;
+            .name(self.0.name())
+            .description(self.0.description())
+            .parameters(self.0.parameters())
+            .build()?;
 
-    Ok(ChatCompletionTools::Function(ChatCompletionTool{function}))
+        Ok(ChatCompletionTools::Function(ChatCompletionTool {
+            function,
+        }))
     }
 
-
     async fn execute(&self, raw_args: &str) -> Result<String> {
+        let args: T::Args = serde_json::from_str(raw_args).context("Invalid tool arguments")?;
 
-        let args: T::Args = serde_json::from_str(raw_args)
-            .context("Invalid tool arguments")?;
-
-
-        let output = self.0
-            .call(args)
-            .await
-            .map_err(anyhow::Error::new)?;
-
+        let output = self.0.call(args).await.map_err(anyhow::Error::new)?;
 
         let value = serde_json::to_value(output)?;
-
 
         match value {
             Value::String(text) => Ok(text),
@@ -56,21 +44,17 @@ impl <T: Tool> ErasedTool for ToolAdapter<T> {
     }
 }
 
-
-
 #[derive(Default)]
-pub struct ToolRegistry{
-
+pub struct ToolRegistry {
     tools: HashMap<String, Box<dyn ErasedTool>>,
 }
 
 impl ToolRegistry {
-    pub fn new() -> Self{
+    pub fn new() -> Self {
         Self::default()
     }
 
-
-    pub fn register<T: Tool> (&mut self, tool: T) -> Result<()> {
+    pub fn register<T: Tool>(&mut self, tool: T) -> Result<()> {
         let name = tool.name().to_string();
 
         if self.tools.contains_key(&name) {
@@ -85,14 +69,14 @@ impl ToolRegistry {
     }
 
     pub fn definations(&self) -> Result<Vec<ChatCompletionTools>> {
-
         self.tools.values().map(|tool| tool.defination()).collect()
     }
 
-
-
     pub async fn execute(&self, name: &str, raw_args: &str) -> Result<String> {
-        let tool  = self.tools.get(name).ok_or_else(|| anyhow!("Unknown tool: {name}"))?;
+        let tool = self
+            .tools
+            .get(name)
+            .ok_or_else(|| anyhow!("Unknown tool: {name}"))?;
 
         tool.execute(raw_args).await
     }

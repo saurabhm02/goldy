@@ -10,7 +10,8 @@ tokio = {
         "macros",
         "rt-multi-thread",
         "fs",
-        "time"
+        "time",
+        "sync"
     ]
 }
 serde = {version="1.0.229", features=["derive"]}
@@ -18,7 +19,7 @@ serde_json="1.0.157"
 serde_yaml = "0.9"
 
 anyhow="1.0.105"
-async-openai = { version = "0.43", features = ["chat-completion"] }
+async-openai = { version = "0.43", features = ["chat-completion", "byot"] }
 dotenvy = "0.15"
 tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
