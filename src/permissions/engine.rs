@@ -11,6 +11,7 @@ use crate::permissions::engine::FilesystemAccess::Modify;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FilesystemAccess {
+    Denied,
     ReadOnly,
     Modify,
 }
@@ -18,9 +19,13 @@ pub enum FilesystemAccess {
 impl FilesystemAccess {
     pub fn allows(self, required: Self) -> bool {
         match (self, required) {
-            (Self::Modify, _) => true,
-            (Self::ReadOnly, Self::Modify) => false,
+            (Self::Denied, _) | (_, Self::Denied) => false,
+
+            (Self::Modify, Self::ReadOnly) => true,
+            (Self::Modify, Self::Modify) => true,
+
             (Self::ReadOnly, Self::ReadOnly) => true,
+            (Self::ReadOnly, Self::Modify) => false,
         }
     }
 }
@@ -138,13 +143,29 @@ impl PermissionEngine {
     pub async fn revoke_directory(&self, directory: &Path) -> Result<bool, PermissionError> {
         let canonical = tokio::fs::canonicalize(directory).await?;
 
+        if !canonical.is_dir() {
+            return Err(PermissionError::NotDirectory(
+                canonical.display().to_string(),
+            ));
+        }
+
         let mut grants = self.grants.write().await;
 
-        let previous_len = grants.len();
+        if let Some(existing) = grants.iter_mut().find(|grant| grant.root == canonical) {
+            if existing.access == FilesystemAccess::Denied {
+                return Ok(false);
+            }
 
-        grants.retain(|grant| grant.root != canonical);
+            existing.access = FilesystemAccess::Denied;
+            return Ok(true);
+        }
 
-        Ok(grants.len() != previous_len)
+        grants.push(PermissionGrant {
+            root: canonical,
+            access: FilesystemAccess::Denied,
+        });
+
+        Ok(true)
     }
 
     pub async fn list_grants(&self) -> Vec<PermissionGrant> {
@@ -297,6 +318,45 @@ mod tests {
         // But it overrides the parent's modify permission.
         let result = engine
             .authorize_canonical_path(&child_file, FilesystemAccess::Modify)
+            .await;
+
+        assert!(matches!(result, Err(PermissionError::AccessDenied { .. })));
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn revoking_nested_directory_blocks_inherited_access() {
+        let root = create_test_dir();
+
+        let private = root.join("private");
+        std::fs::create_dir_all(&private).unwrap();
+
+        let public_file = create_file(&root, "public.txt");
+        let private_file = create_file(&private, "private.txt");
+
+        let public_file = std::fs::canonicalize(public_file).unwrap();
+        let private_file = std::fs::canonicalize(private_file).unwrap();
+
+        let engine = PermissionEngine::new(vec![PermissionGrant::new(
+            root.clone(),
+            FilesystemAccess::Modify,
+        )])
+        .unwrap();
+
+        let revoked = engine.revoke_directory(&private).await.unwrap();
+
+        assert!(revoked);
+
+        assert!(
+            engine
+                .authorize_canonical_path(&public_file, FilesystemAccess::Modify,)
+                .await
+                .is_ok()
+        );
+
+        let result = engine
+            .authorize_canonical_path(&private_file, FilesystemAccess::ReadOnly)
             .await;
 
         assert!(matches!(result, Err(PermissionError::AccessDenied { .. })));

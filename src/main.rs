@@ -1,8 +1,10 @@
 mod agent;
+mod approval;
 mod interaction;
 mod llm;
 mod permissions;
 mod prompts;
+mod services;
 mod skills;
 mod tools;
 
