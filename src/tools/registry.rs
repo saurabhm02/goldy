@@ -1,11 +1,18 @@
 use std::collections::HashMap;
 
-use anyhow::{Context, Result, anyhow};
-use async_openai::types::chat::{ChatCompletionTool, ChatCompletionTools, FunctionObjectArgs};
+use anyhow::{anyhow, Context, Result};
+use async_openai::types::chat::{
+    ChatCompletionTool,
+    ChatCompletionTools,
+    FunctionObjectArgs,
+};
 use async_trait::async_trait;
 use serde_json::Value;
 
-use crate::tools::Tool;
+use crate::{
+    runtime::{AuditLog, ToolPipeline},
+    tools::Tool,
+};
 
 #[async_trait]
 trait ErasedTool: Send + Sync {
@@ -47,6 +54,7 @@ impl<T: Tool> ErasedTool for ToolAdapter<T> {
 #[derive(Default)]
 pub struct ToolRegistry {
     tools: HashMap<String, Box<dyn ErasedTool>>,
+    pipeline: ToolPipeline,
 }
 
 impl ToolRegistry {
@@ -72,12 +80,23 @@ impl ToolRegistry {
         self.tools.values().map(|tool| tool.defination()).collect()
     }
 
-    pub async fn execute(&self, name: &str, raw_args: &str) -> Result<String> {
-        let tool = self
-            .tools
-            .get(name)
-            .ok_or_else(|| anyhow!("Unknown tool: {name}"))?;
 
-        tool.execute(raw_args).await
+    pub async fn execute( &self, name: &str, raw_args: &str ) -> Result<String> {
+        let pipeline = self.pipeline.clone();
+        let tools = &self.tools;
+
+        pipeline
+            .execute(name, || async {
+                let tool = tools
+                    .get(name)
+                    .ok_or_else(|| anyhow!("Unknown tool: {name}"))?;
+
+                tool.execute(raw_args).await
+            })
+            .await
+    }
+
+    pub fn audit_log(&self) -> AuditLog {
+        self.pipeline.audit_log()
     }
 }

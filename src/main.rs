@@ -7,6 +7,7 @@ mod prompts;
 mod services;
 mod skills;
 mod tools;
+mod runtime;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
