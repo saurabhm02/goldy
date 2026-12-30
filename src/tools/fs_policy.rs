@@ -1,13 +1,16 @@
-use std::{path::PathBuf, sync::Arc};
+use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
 use thiserror::Error;
 
-use crate::permissions::{FilesystemAccess, PermissionEngine, PermissionError, PermissionGrant};
+use crate::permissions::{
+    FilesystemAccess, PathGuard, PathGuardError, PermissionEngine, PermissionError, PermissionGrant,
+};
 
 #[derive(Clone, Debug)]
 pub struct ApprovedRoots {
     engine: PermissionEngine,
+    path_guard: PathGuard,
 }
 
 #[derive(Debug, Error)]
@@ -35,10 +38,17 @@ pub enum FileToolError {
 
     #[error("Search worker failed: {0}")]
     SearchWorker(#[from] tokio::task::JoinError),
+
+    #[error(transparent)]
+    PathGuard(#[from] PathGuardError),
 }
 
 impl ApprovedRoots {
     pub fn new(roots: Vec<PathBuf>) -> Result<Self> {
+        if roots.is_empty() {
+            bail!("At least one approved directory is required");
+        }
+
         let initial_grants = roots
             .into_iter()
             .map(|root| PermissionGrant::new(root, FilesystemAccess::Modify))
@@ -46,7 +56,10 @@ impl ApprovedRoots {
 
         let engine = PermissionEngine::new(initial_grants)?;
 
-        Ok(Self { engine })
+        Ok(Self {
+            engine,
+            path_guard: PathGuard::new(),
+        })
     }
 
     pub fn permission_engine(&self) -> PermissionEngine {
@@ -54,7 +67,7 @@ impl ApprovedRoots {
     }
 
     pub async fn resolve_existing(&self, requested: &str) -> Result<PathBuf, FileToolError> {
-        self.resolve_existing_with_access(requested, FilesystemAccess::ReadOnly)
+        self.resolve_existing_with_access(Path::new(requested), FilesystemAccess::ReadOnly)
             .await
     }
 
@@ -62,22 +75,60 @@ impl ApprovedRoots {
         &self,
         requested: &str,
     ) -> Result<PathBuf, FileToolError> {
-        self.resolve_existing_with_access(requested, FilesystemAccess::Modify)
+        self.resolve_existing_with_access(Path::new(requested), FilesystemAccess::Modify)
             .await
     }
 
     async fn resolve_existing_with_access(
         &self,
-        requested: &str,
+        requested: &Path,
         required: FilesystemAccess,
     ) -> Result<PathBuf, FileToolError> {
-        let requested_path = PathBuf::from(requested);
-        let canonical = tokio::fs::canonicalize(&requested_path).await?;
+        let canonical = self.path_guard.validate_existing(requested).await?;
 
         self.engine
             .authorize_canonical_path(&canonical, required)
             .await?;
 
         Ok(canonical)
+    }
+
+    pub async fn resolve_existing_path(&self, requested: &Path) -> Result<PathBuf, FileToolError> {
+        self.resolve_existing_with_access(requested, FilesystemAccess::ReadOnly)
+            .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn approved_root_still_blocks_env_files() {
+        let root =
+            std::env::temp_dir().join(format!("goldy-fs-policy-test-{}", std::process::id()));
+
+        std::fs::create_dir_all(&root).unwrap();
+
+        let normal_file = root.join("main.rs");
+        let env_file = root.join(".env");
+
+        std::fs::write(&normal_file, "fn main() {}").unwrap();
+        std::fs::write(&env_file, "API_KEY=secret").unwrap();
+
+        let roots = ApprovedRoots::new(vec![root.clone()]).unwrap();
+
+        assert!(
+            roots
+                .resolve_existing(normal_file.to_str().unwrap())
+                .await
+                .is_ok()
+        );
+
+        let result = roots.resolve_existing(env_file.to_str().unwrap()).await;
+
+        assert!(matches!(result, Err(FileToolError::PathGuard(_))));
+
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

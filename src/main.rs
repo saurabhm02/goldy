@@ -4,21 +4,20 @@ mod interaction;
 mod llm;
 mod permissions;
 mod prompts;
+mod runtime;
 mod services;
 mod skills;
 mod tools;
-mod runtime;
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use anyhow::Error;
 use async_openai::types::chat::{
     ChatCompletionRequestMessage, ChatCompletionRequestSystemMessageArgs,
     ChatCompletionRequestUserMessageArgs,
 };
-use tracing_subscriber::{EnvFilter, registry};
+use tracing_subscriber::EnvFilter;
 
 use crate::interaction::{TerminalInteraction, UserInteraction};
 use crate::llm::LLMClient;
@@ -32,6 +31,75 @@ use crate::tools::{
     search_files::SearchFilesTool,
 };
 
+fn build_system_prompt(workspace: &Path, approved_paths: &[PathBuf]) -> String {
+    let approved_paths_text = approved_paths
+        .iter()
+        .map(|path| format!("- {}", path.display()))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let operating_system = std::env::consts::OS;
+
+    let workspace_path = workspace.display().to_string();
+
+    format!(
+        r#"
+        {SYSTEM_PROMPT}
+
+        # Runtime Context
+
+        Operating system: {operating_system}
+
+        ## Initial Filesystem Permissions
+
+        At the beginning of this session, the following filesystem roots
+        are approved:
+
+        {approved_paths_text}
+
+        Additional directories may be approved during the session using
+        the request_filesystem_access tool, when it is registered and available.
+
+        The result of that tool determines whether access was granted
+        and which access scope was authorized.
+
+        Never assume access was granted simply because the user said yes.
+        Wait for the Rust runtime to confirm authorization.
+
+        The Rust PermissionEngine is the final authority.
+
+        ## Workspace Navigation Rules
+
+        The active agent workspace is exactly:
+
+        {workspace_path}
+
+        When the user says "workspace", "my project", or "project root",
+        refer to this exact directory.
+
+        Do not assume that there is another folder named AgentWorkspace
+        inside the active workspace.
+
+        When the user requests a named child directory:
+
+        1. List its parent directory using list_directory.
+        2. Inspect the returned directory entries.
+        3. If the requested directory exists, use its full path
+        with list_directory.
+        4. If it does not exist, explain that it was not found.
+
+        Do not use search_file to navigate directories.
+        Use search_file for searching filenames or file contents,
+        not as a replacement for directory navigation.
+
+        Do not invent possible paths or suggest guessed locations.
+        Never ask the user to identify a directory if its location
+        is already established by runtime context.
+
+        "#
+    )
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     dotenvy::dotenv().ok();
@@ -42,48 +110,11 @@ async fn main() -> anyhow::Result<()> {
         )
         .init();
 
-    let query = "List the files in my AgentWorkspace directory";
+    let query = "List the files in my project root";
     let user_msg: ChatCompletionRequestMessage = ChatCompletionRequestUserMessageArgs::default()
         .content(query.to_string())
         .build()?
         .into();
-
-    // Build the system prompt using the currently approved directories.
-    fn build_system_prompt(approved_paths: &[PathBuf]) -> String {
-        let approved_paths_text = approved_paths
-            .iter()
-            .map(|path| format!("- {}", path.display()))
-            .collect::<Vec<_>>()
-            .join("\n");
-
-        format!(
-            r#"
-            {SYSTEM_PROMPT}
-
-            # Runtime Context
-
-            Operating system: understand the os of the user
-
-            ## Initial Filesystem Permissions
-
-            At the beginning of this session, the following filesystem roots
-            are approved:
-
-            {approved_paths_text}
-
-            Additional directories may be approved during the session using
-            the request_filesystem_access tool.
-
-            The result of that tool determines whether access was granted
-            and which access scope was authorized.
-
-            Never assume access was granted simply because the user said yes.
-            Wait for the Rust runtime to confirm authorization.
-
-            The Rust PermissionEngine is the final authority.
-            "#
-        )
-    }
 
     // configure the agent workspace.
     let workspace = std::env::var_os("AGENT_WORKSPACE")
@@ -105,7 +136,7 @@ async fn main() -> anyhow::Result<()> {
 
     let approved_roots = ApprovedRoots::new(approved_paths.clone())?;
 
-    let system_prompt = build_system_prompt(&approved_paths);
+    let system_prompt = build_system_prompt(&workspace, &approved_paths);
 
     let sys_msg: ChatCompletionRequestMessage = ChatCompletionRequestSystemMessageArgs::default()
         .content(system_prompt)
@@ -147,6 +178,20 @@ async fn main() -> anyhow::Result<()> {
 
     // 7. Run agent.
     let answer = agent::run(&llm, &registry, messages).await?;
+
+    // Inspect the audit history generated during this agent run.
+    let audit_events = registry.audit_log().events().await;
+
+    for event in audit_events {
+        tracing::info!(
+            sequence = event.sequence,
+            execution_id = event.execution_id,
+            tool = %event.tool_name,
+            timestamp = %event.timestamp,
+            event = ?event.kind,
+            "Tool audit event"
+        );
+    }
 
     println!("\nGoldy:\n{answer}");
 
