@@ -5,7 +5,7 @@ use chrono::{Local, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::tools::Tool;
+use crate::{runtime::ToolPolicy, tools::Tool};
 
 #[derive(Debug, Deserialize)]
 pub struct EmptyArgs {}
@@ -40,6 +40,10 @@ impl Tool for GetCurrentTimeTool {
             "required": [],
             "additionalProperties": false
         })
+    }
+
+    fn policy(&self) -> ToolPolicy {
+        ToolPolicy::utility()
     }
 
     async fn call(&self, _args: Self::Args) -> Result<Self::Output, Self::Error> {

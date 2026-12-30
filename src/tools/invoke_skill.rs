@@ -1,7 +1,7 @@
+use crate::runtime::ToolPolicy;
+use async_trait::async_trait;
 use std::collections::HashMap;
 use std::sync::Arc;
-
-use async_trait::async_trait;
 
 use serde::Deserialize;
 
@@ -68,6 +68,10 @@ impl Tool for InvokeSkillTool {
 
             "additionalProperties": false
         })
+    }
+
+    fn policy(&self) -> ToolPolicy {
+        ToolPolicy::utility()
     }
 
     async fn call(&self, args: Self::Args) -> Result<Self::Output, Self::Error> {

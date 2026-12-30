@@ -2,9 +2,12 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::tools::{
-    Tool,
-    fs_policy::{ApprovedRoots, FileToolError},
+use crate::{
+    runtime::ToolPolicy,
+    tools::{
+        Tool,
+        fs_policy::{ApprovedRoots, FileToolError},
+    },
 };
 
 const DEFAULT_MAX_BYTES: u64 = 64 * 1024;
@@ -64,6 +67,10 @@ impl Tool for ReadFileTool {
             "required": ["path"],
             "additionalProperties": false
         })
+    }
+
+    fn policy(&self) -> ToolPolicy {
+        ToolPolicy::filesystem_read()
     }
 
     async fn call(&self, args: Self::Args) -> Result<Self::Output, Self::Error> {

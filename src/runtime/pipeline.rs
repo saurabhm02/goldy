@@ -7,51 +7,52 @@ use std::{
     time::Instant,
 };
 
-use anyhow::Result;
+use anyhow::{Result, anyhow};
 
 use crate::runtime::{
     audit::{AuditEventType, AuditLog},
     context::ToolExecutionContext,
+    policy::{ApprovalMode, ToolPolicy},
 };
 
-
-
-
 #[derive(Clone)]
-pub struct ToolPipeline{
+pub struct ToolPipeline {
     audit_log: AuditLog,
     next_execution_id: Arc<AtomicU64>,
 }
 
-
-impl Default for ToolPipeline{
+impl Default for ToolPipeline {
     fn default() -> Self {
-        Self { audit_log: AuditLog::default(), next_execution_id: Arc::new(AtomicU64::new(1)) }
+        Self {
+            audit_log: AuditLog::default(),
+            next_execution_id: Arc::new(AtomicU64::new(1)),
+        }
     }
 }
 
-
-impl ToolPipeline{
-    pub fn new(audit_log: AuditLog) -> Self{
-        Self{
+impl ToolPipeline {
+    pub fn new(audit_log: AuditLog) -> Self {
+        Self {
             audit_log,
-            next_execution_id: Arc::new(AtomicU64::new(1))
+            next_execution_id: Arc::new(AtomicU64::new(1)),
         }
     }
-
 
     pub fn audit_log(&self) -> AuditLog {
         self.audit_log.clone()
     }
 
-    pub async fn execute<F, Fut> (&self, tool_name: &str, operation: F) -> Result<String> 
+    pub async fn execute<F, Fut>(
+        &self,
+        tool_name: &str,
+        policy: ToolPolicy,
+        operation: F,
+    ) -> Result<String>
     where
         F: FnOnce() -> Fut + Send,
-        Fut: Future<Output = Result<String>> + Send
+        Fut: Future<Output = Result<String>> + Send,
     {
-        let execution_id = self
-            .next_execution_id
-            .fetch_add(1, Ordering::Relaxed);
+        let execution_id = self.next_execution_id.fetch_add(1, Ordering::Relaxed);
 
         let context = ToolExecutionContext::new(execution_id, tool_name.to_string());
 
@@ -61,22 +62,23 @@ impl ToolPipeline{
 
         let timer = Instant::now();
 
-        let result = operation().await;
+        let result = match policy.validate() {
+            Err(reason) => Err(anyhow!("Execution blocked: invalid tool policy: {reason}")),
 
-        let duration_ms = u64::try_from(
-            timer.elapsed().as_millis()
-        )
-        .unwrap_or(u64::MAX);
+            Ok(()) if policy.approval == ApprovalMode::Always => Err(anyhow!(
+                "Execution blocked: this tool requires explicit \
+                     approval, but the approval execution hook is not \
+                     connected yet"
+            )),
+            Ok(()) => operation().await,
+        };
+
+        let duration_ms = u64::try_from(timer.elapsed().as_millis()).unwrap_or(u64::MAX);
 
         match &result {
             Ok(_) => {
                 self.audit_log
-                    .append(
-                        &context,
-                        AuditEventType::Succeeded {
-                            duration_ms,
-                        },
-                    )
+                    .append(&context, AuditEventType::Succeeded { duration_ms })
                     .await;
             }
 
@@ -97,21 +99,18 @@ impl ToolPipeline{
     }
 }
 
-
-
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    use crate::runtime::AuditEventKind;
+    use crate::runtime::AuditEventType;
 
     #[tokio::test]
     async fn successful_execution_is_audited() {
         let pipeline = ToolPipeline::default();
 
         let result = pipeline
-            .execute("test_tool", || async {
+            .execute("test_tool", ToolPolicy::utility(), || async {
                 Ok("Hello from Goldy".to_string())
             })
             .await
@@ -124,15 +123,9 @@ mod tests {
         assert_eq!(events.len(), 2);
         assert_eq!(events[0].execution_id, events[1].execution_id);
 
-        assert!(matches!(
-            events[0].kind,
-            AuditEventKind::Started
-        ));
+        assert!(matches!(events[0].kind, AuditEventType::Started));
 
-        assert!(matches!(
-            events[1].kind,
-            AuditEventKind::Succeeded { .. }
-        ));
+        assert!(matches!(events[1].kind, AuditEventType::Succeeded { .. }));
     }
 
     #[tokio::test]
@@ -140,7 +133,7 @@ mod tests {
         let pipeline = ToolPipeline::default();
 
         let result = pipeline
-            .execute("failing_tool", || async {
+            .execute("failing_tool", ToolPolicy::utility(), || async {
                 anyhow::bail!("Intentional test failure");
             })
             .await;
@@ -151,15 +144,9 @@ mod tests {
 
         assert_eq!(events.len(), 2);
 
-        assert!(matches!(
-            events[0].kind,
-            AuditEventKind::Started
-        ));
+        assert!(matches!(events[0].kind, AuditEventType::Started));
 
-        assert!(matches!(
-            events[1].kind,
-            AuditEventKind::Failed { .. }
-        ));
+        assert!(matches!(events[1].kind, AuditEventType::Failed { .. }));
     }
 
     #[tokio::test]
@@ -167,14 +154,14 @@ mod tests {
         let pipeline = ToolPipeline::default();
 
         let _ = pipeline
-            .execute("tool_one", || async {
+            .execute("tool_one", ToolPolicy::utility(), || async {
                 Ok("one".to_string())
             })
             .await;
 
         let _ = pipeline
-            .execute("tool_two", || async {
-                Ok("two".to_string())
+            .execute("tool_two", ToolPolicy::utility(), || async {
+                Ok("one".to_string())
             })
             .await;
 
@@ -182,9 +169,6 @@ mod tests {
 
         assert_eq!(events.len(), 4);
 
-        assert_ne!(
-            events[0].execution_id,
-            events[2].execution_id
-        );
+        assert_ne!(events[0].execution_id, events[2].execution_id);
     }
 }

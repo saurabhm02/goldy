@@ -4,9 +4,12 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::tools::{
-    Tool,
-    fs_policy::{ApprovedRoots, FileToolError},
+use crate::{
+    runtime::ToolPolicy,
+    tools::{
+        Tool,
+        fs_policy::{ApprovedRoots, FileToolError},
+    },
 };
 
 const MAX_SCANNED_ENTRIES: usize = 20_000;
@@ -77,6 +80,10 @@ impl Tool for SearchFilesTool {
         })
     }
 
+    fn policy(&self) -> ToolPolicy {
+        ToolPolicy::filesystem_read()
+    }
+
     async fn call(&self, args: Self::Args) -> Result<Self::Output, Self::Error> {
         let root = self.roots.resolve_existing(&args.root).await?;
 
@@ -95,86 +102,91 @@ impl Tool for SearchFilesTool {
         }
 
         let max_results = args.max_results.unwrap_or(50).clamp(1, 200);
-
         let max_depth = args.max_depth.unwrap_or(8).clamp(1, 12);
 
         let root_label = root.display().to_string();
 
-        let output = tokio::task::spawn_blocking(move || {
-            let mut directories: Vec<(PathBuf, usize)> = vec![(root, 0)];
+        let ignored_directories = [
+            ".git",
+            "node_modules",
+            "target",
+            ".next",
+            "dist",
+            "build",
+            ".venv",
+            "vendor",
+        ];
 
-            let mut matches = Vec::new();
+        let mut directories: Vec<(PathBuf, usize)> = vec![(root, 0)];
 
-            let mut scanned_entries = 0usize;
+        let mut matches = Vec::new();
+        let mut scanned_entries = 0usize;
+        let mut possibly_truncated = false;
 
-            let mut possibly_truncated = false;
+        'search: while let Some((directory, depth)) = directories.pop() {
+            let mut entries = match tokio::fs::read_dir(&directory).await {
+                Ok(entries) => entries,
+                Err(_) => continue,
+            };
 
-            let ignored_directories = [
-                ".git",
-                "node_modules",
-                "target",
-                ".next",
-                "dist",
-                "build",
-                ".venv",
-                "vendor",
-            ];
+            loop {
+                let entry = match entries.next_entry().await {
+                    Ok(Some(entry)) => entry,
+                    Ok(None) => break,
+                    Err(_) => break,
+                };
 
-            'search: while let Some((directory, depth)) = directories.pop() {
-                let entries = match std::fs::read_dir(&directory) {
-                    Ok(entries) => entries,
+                scanned_entries += 1;
+
+                if scanned_entries >= MAX_SCANNED_ENTRIES {
+                    possibly_truncated = true;
+                    break 'search;
+                }
+
+                let file_type = match entry.file_type().await {
+                    Ok(file_type) => file_type,
                     Err(_) => continue,
                 };
 
-                for entry in entries {
-                    let entry = match entry {
-                        Ok(entry) => entry,
-                        Err(_) => continue,
-                    };
+                if file_type.is_symlink() {
+                    continue;
+                }
 
-                    scanned_entries += 1;
+                let original_path = entry.path();
 
-                    if scanned_entries >= MAX_SCANNED_ENTRIES {
+                let safe_path = match self.roots.resolve_existing_path(&original_path).await {
+                    Ok(path) => path,
+                    Err(_) => continue,
+                };
+
+                let name = entry.file_name().to_string_lossy().into_owned();
+                let name_lowercase = name.to_lowercase();
+
+                if file_type.is_dir() {
+                    let ignored = ignored_directories.contains(&name_lowercase.as_str());
+
+                    if depth < max_depth && !ignored {
+                        directories.push((safe_path, depth + 1));
+                    }
+                } else if file_type.is_file() && name_lowercase.contains(&query) {
+                    matches.push(safe_path.display().to_string());
+
+                    if matches.len() > max_results {
                         possibly_truncated = true;
                         break 'search;
                     }
-
-                    let path = entry.path();
-                    let name = entry.file_name().to_string_lossy().into_owned();
-
-                    let file_type = match entry.file_type() {
-                        Ok(file_type) => file_type,
-                        Err(_) => continue,
-                    };
-
-                    if file_type.is_dir() {
-                        let ignored = ignored_directories.contains(&name.as_str());
-
-                        if depth < max_depth && !ignored {
-                            directories.push((path, depth + 1));
-                        }
-                    } else if file_type.is_file() {
-                        if name.to_lowercase().contains(&query) {
-                            matches.push(path.display().to_string());
-
-                            if matches.len() > max_results {
-                                possibly_truncated = true;
-                                break 'search;
-                            }
-                        }
-                    }
                 }
             }
+        }
 
-            SearchFilesOutput {
-                root: root_label,
-                query,
-                matches,
-                scanned_entries,
-                possibly_truncated,
-            }
+        matches.truncate(max_results);
+
+        Ok(SearchFilesOutput {
+            root: root_label,
+            query,
+            matches,
+            scanned_entries,
+            possibly_truncated,
         })
-        .await?;
-        Ok(output)
     }
 }

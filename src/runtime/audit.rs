@@ -1,38 +1,33 @@
-use std::{default, sync::{
-    Arc,
-    atomic::{AtomicU64, Ordering},
-}};
+use std::{
+    default,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+};
 
 use chrono::{DateTime, Utc};
 use tokio::sync::Mutex;
 
 use crate::runtime::context::ToolExecutionContext;
 
-
-
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AuditEventType{
+pub enum AuditEventType {
     Started,
 
-    Succeeded {
-        duration_ms: u64
-    },
+    Succeeded { duration_ms: u64 },
 
-    Failed{
-        duration_ms: u64,
-        error: String
-    }
+    Failed { duration_ms: u64, error: String },
 }
 
 #[derive(Debug, Clone)]
-pub struct AuditEvent{
+pub struct AuditEvent {
     pub sequence: u64,
     pub execution_id: u64,
     pub tool_name: String,
     pub timestamp: DateTime<Utc>,
     pub kind: AuditEventType,
 }
-
 
 #[derive(Clone)]
 pub struct AuditLog {
@@ -50,12 +45,12 @@ impl Default for AuditLog {
 }
 
 impl AuditLog {
-    pub async fn append(&self, context: &ToolExecutionContext, kind: AuditEventType){
+    pub async fn append(&self, context: &ToolExecutionContext, kind: AuditEventType) {
         let mut events = self.events.lock().await;
 
         let sequence = self.next_sequence.fetch_add(1, Ordering::Relaxed);
 
-        let event = AuditEvent{
+        let event = AuditEvent {
             sequence,
             execution_id: context.execution_id,
             tool_name: context.tool_name.clone(),
@@ -66,8 +61,7 @@ impl AuditLog {
         events.push(event);
     }
 
-    pub async fn events(&self) -> Vec<AuditEvent>{
+    pub async fn events(&self) -> Vec<AuditEvent> {
         self.events.lock().await.clone()
     }
-
 }

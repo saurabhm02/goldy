@@ -2,6 +2,8 @@ use async_trait::async_trait;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
+use crate::runtime::ToolPolicy;
+
 pub mod registry;
 
 #[async_trait]
@@ -15,6 +17,8 @@ pub trait Tool: Send + Sync + 'static {
     fn parameters(&self) -> Value;
 
     async fn call(&self, args: Self::Args) -> std::result::Result<Self::Output, Self::Error>;
+
+    fn policy(&self) -> ToolPolicy;
 }
 
 pub mod ask_user;

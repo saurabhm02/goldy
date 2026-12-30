@@ -2,9 +2,12 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::tools::{
-    Tool,
-    fs_policy::{ApprovedRoots, FileToolError},
+use crate::{
+    runtime::ToolPolicy,
+    tools::{
+        Tool,
+        fs_policy::{ApprovedRoots, FileToolError},
+    },
 };
 
 #[derive(Debug, Deserialize)]
@@ -69,6 +72,10 @@ impl Tool for ListDirectoryTool {
         })
     }
 
+    fn policy(&self) -> ToolPolicy {
+        ToolPolicy::filesystem_read()
+    }
+
     async fn call(&self, args: Self::Args) -> Result<Self::Output, Self::Error> {
         let path = self.roots.resolve_existing(&args.path).await?;
 
@@ -85,29 +92,41 @@ impl Tool for ListDirectoryTool {
         let mut entries = Vec::new();
 
         while let Some(entry) = directory.next_entry().await? {
-            let file_type = entry.file_type().await?;
+            let original_file_type = match entry.file_type().await {
+                Ok(file_type) => file_type,
+                Err(_) => continue,
+            };
 
-            let kind = if file_type.is_dir() {
-                "directory"
-            } else if file_type.is_file() {
-                "file"
-            } else if file_type.is_symlink() {
+            let safe_path = match self.roots.resolve_existing_path(&entry.path()).await {
+                Ok(path) => path,
+
+                Err(_) => continue,
+            };
+
+            let target_metadata = match tokio::fs::metadata(&safe_path).await {
+                Ok(metadata) => metadata,
+                Err(_) => continue,
+            };
+
+            let kind = if original_file_type.is_symlink() {
                 "symlink"
+            } else if original_file_type.is_dir() {
+                "directory"
+            } else if original_file_type.is_file() {
+                "file"
             } else {
                 "other"
             };
 
-            let size_bytes = if file_type.is_file() {
-                Some(entry.metadata().await?.len())
+            let size_bytes = if original_file_type.is_file() {
+                Some(target_metadata.len())
             } else {
                 None
             };
 
             entries.push(DirectoryEntry {
                 name: entry.file_name().to_string_lossy().into_owned(),
-
                 kind: kind.to_string(),
-
                 size_bytes,
             });
 
@@ -124,9 +143,7 @@ impl Tool for ListDirectoryTool {
 
         Ok(DirectoryListing {
             path: path.display().to_string(),
-
             entries,
-
             truncated,
         })
     }

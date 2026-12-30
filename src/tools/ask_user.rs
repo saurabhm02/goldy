@@ -1,3 +1,4 @@
+use crate::runtime::ToolPolicy;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -78,6 +79,10 @@ impl Tool for AskUserTool {
             "required": ["question"],
             "additionalProperties": false
         })
+    }
+
+    fn policy(&self) -> ToolPolicy {
+        ToolPolicy::utility()
     }
 
     async fn call(&self, args: Self::Args) -> Result<Self::Output, Self::Error> {
