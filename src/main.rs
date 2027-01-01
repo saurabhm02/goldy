@@ -19,12 +19,15 @@ use async_openai::types::chat::{
 };
 use tracing_subscriber::EnvFilter;
 
+use crate::approval::ApprovalManager;
 use crate::interaction::{TerminalInteraction, UserInteraction};
 use crate::llm::LLMClient;
 use crate::prompts::system::SYSTEM_PROMPT;
+use crate::services::FilesystemAccessService;
 use crate::skills::Skill;
 
 use crate::tools::ask_user::AskUserTool;
+use crate::tools::request_filesystem_access::RequestFilesystemAccessTool;
 use crate::tools::{
     current_time::GetCurrentTimeTool, fs_policy::ApprovedRoots, invoke_skill::InvokeSkillTool,
     list_directory::ListDirectoryTool, read_file::ReadFileTool, registry::ToolRegistry,
@@ -169,8 +172,24 @@ async fn main() -> anyhow::Result<()> {
 
     registry.register(InvokeSkillTool::new(skills))?;
 
+    // 1. Create the user interaction provider. Both ordinary questions and approval requests use this instance.
     let interaction: Arc<dyn UserInteraction> = Arc::new(TerminalInteraction::default());
 
+    // 2. Create the ApprovalManager.
+    let approval_manager = ApprovalManager::new(interaction.clone());
+
+    // 3. Obtain a shared PermissionEngine. This is the SAME engine used by ListDirectoryTool,
+    // ReadFileTool and SearchFilesTool through ApprovedRoots.
+    let permission_engine = approved_roots.permission_engine();
+
+    // 4. Create the filesystem access orchestration service.
+    let filesystem_access_service =
+        FilesystemAccessService::new(permission_engine, approval_manager);
+
+    // 5. Register the model-facing filesystem permission tool.
+    registry.register(RequestFilesystemAccessTool::new(filesystem_access_service))?;
+
+    // 6. Keep the ordinary ask_user tool.
     registry.register(AskUserTool::new(interaction.clone()))?;
 
     // 6. Initializing the LLM instance.

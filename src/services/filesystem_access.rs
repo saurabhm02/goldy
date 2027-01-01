@@ -7,7 +7,9 @@ use crate::approval::{ApprovalManager, ApprovalManagerError, ApprovalOutcome};
 
 use crate::interaction::ApprovalRequest;
 
-use crate::permissions::{FilesystemAccess, PermissionEngine, PermissionError};
+use crate::permissions::{
+    FilesystemAccess, PathGuard, PathGuardError, PermissionEngine, PermissionError,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -82,12 +84,16 @@ pub enum FilesystemAccessServiceError {
 
     #[error("Filesystem error: {0}")]
     Io(#[from] std::io::Error),
+
+    #[error(transparent)]
+    PathGuard(#[from] PathGuardError),
 }
 
 #[derive(Clone)]
 pub struct FilesystemAccessService {
     permission_engine: PermissionEngine,
     approval_manager: ApprovalManager,
+    path_guard: PathGuard,
 }
 
 impl FilesystemAccessService {
@@ -95,6 +101,7 @@ impl FilesystemAccessService {
         Self {
             permission_engine,
             approval_manager,
+            path_guard: PathGuard::new(),
         }
     }
 
@@ -114,6 +121,10 @@ impl FilesystemAccessService {
 
         // Resolve the requested directory locally.
         let canonical_directory = Self::resolve_directory(directory).await?;
+        let canonical_directory = self
+            .path_guard
+            .validate_existing(&canonical_directory)
+            .await?;
 
         let permission = access.to_permission();
 
@@ -398,5 +409,41 @@ mod tests {
         );
 
         std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[tokio::test]
+    async fn protected_directory_cannot_be_granted() {
+        let root = create_directory();
+
+        let protected = root.join(".git");
+        std::fs::create_dir_all(&protected).unwrap();
+
+        let (service, engine) = create_service(ApprovalDecision::Approved);
+
+        let result = service
+            .request_access(
+                protected.to_str().unwrap(),
+                RequestedFilesystemAccess::ReadOnly,
+                "Inspect repository metadata",
+            )
+            .await;
+
+        // PathGuard must reject the request before asking for approval.
+        assert!(matches!(
+            result,
+            Err(FilesystemAccessServiceError::PathGuard(_))
+        ));
+
+        let canonical = std::fs::canonicalize(&protected).unwrap();
+
+        // No permission must have been granted.
+        assert!(
+            engine
+                .authorize_canonical_path(&canonical, FilesystemAccess::ReadOnly,)
+                .await
+                .is_err()
+        );
+
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

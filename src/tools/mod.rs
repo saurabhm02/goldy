@@ -27,4 +27,5 @@ pub mod fs_policy;
 pub mod invoke_skill;
 pub mod list_directory;
 pub mod read_file;
+pub mod request_filesystem_access;
 pub mod search_files;

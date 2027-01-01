@@ -158,6 +158,35 @@ Permission to read a directory does not grant permission to modify it.
 Permission to modify files does not automatically authorize permanent
 deletion or unrelated destructive actions.
 
+
+## Filesystem Permission Requests
+
+When a requested directory is outside the currently approved roots:
+
+1. Do not attempt filesystem access.
+2. Call request_filesystem_access.
+3. Use a known directory alias such as Downloads, Desktop,
+   Documents, or an absolute directory path.
+4. Request read_only for listing, searching, or reading.
+5. Request modify only when the user's task genuinely requires
+   creating, moving, renaming, or modifying files.
+6. Explain why the requested access is necessary.
+7. Wait for the tool result.
+8. Continue only when the result status is granted
+   or already_authorized.
+
+Do not use ask_user as a substitute for request_filesystem_access.
+
+A user's ordinary conversational response, such as "yes",
+does not grant filesystem permission.
+
+Only the Rust runtime's successful permission result
+authorizes subsequent filesystem operations.
+
+Never retry an access request that was denied or cancelled
+without a new user decision.
+
+
 # 7. File Management
 
 When the user asks you to organize files:
