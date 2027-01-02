@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
-    runtime::ToolPolicy,
+    runtime::{ToolAuthorizationRequest, ToolPolicy},
     tools::{
         Tool,
         fs_policy::{ApprovedRoots, FileToolError},
@@ -82,6 +82,12 @@ impl Tool for SearchFilesTool {
 
     fn policy(&self) -> ToolPolicy {
         ToolPolicy::filesystem_read()
+    }
+
+    fn authorization_request(&self, args: &Self::Args) -> Option<ToolAuthorizationRequest> {
+        Some(ToolAuthorizationRequest::filesystem_path(
+            args.root.clone().into(),
+        ))
     }
 
     async fn call(&self, args: Self::Args) -> Result<Self::Output, Self::Error> {

@@ -1,3 +1,5 @@
+use std::path::{Path, PathBuf};
+
 use crate::permissions::FilesystemAccess;
 
 /// What capability a tool needs.
@@ -101,6 +103,24 @@ impl ToolPolicy {
             Ok(())
         } else {
             Err("Tool policy contains an invalid capability/approval combination")
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ToolResource {
+    FilesystemPath(PathBuf),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolAuthorizationRequest {
+    pub resource: ToolResource,
+}
+
+impl ToolAuthorizationRequest {
+    pub fn filesystem_path(path: PathBuf) -> Self {
+        Self {
+            resource: ToolResource::FilesystemPath(path),
         }
     }
 }

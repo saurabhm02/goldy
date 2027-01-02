@@ -9,4 +9,6 @@ pub use context::ToolExecutionContext;
 
 pub use pipeline::ToolPipeline;
 
-pub use policy::{ApprovalMode, ToolCapability, ToolPolicy};
+pub use policy::{
+    ApprovalMode, ToolAuthorizationRequest, ToolCapability, ToolPolicy, ToolResource,
+};
