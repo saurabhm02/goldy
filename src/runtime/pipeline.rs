@@ -45,7 +45,7 @@ impl ToolPipeline {
     pub async fn execute<F, Fut>(
         &self,
         tool_name: &str,
-        policy: ToolPolicy,
+        policy: Option<ToolPolicy>,
         operation: F,
     ) -> Result<String>
     where
@@ -62,15 +62,21 @@ impl ToolPipeline {
 
         let timer = Instant::now();
 
-        let result = match policy.validate() {
-            Err(reason) => Err(anyhow!("Execution blocked: invalid tool policy: {reason}")),
+        let result = match policy {
+            // No policy means the tool was not registered
+            None => Err(anyhow!("Unknown or unregistered tool: {tool_name}")),
 
-            Ok(()) if policy.approval == ApprovalMode::Always => Err(anyhow!(
-                "Execution blocked: this tool requires explicit \
-                     approval, but the approval execution hook is not \
-                     connected yet"
-            )),
-            Ok(()) => operation().await,
+            Some(policy) => match policy.validate() {
+                Err(reason) => Err(anyhow!("Execution blocked: invalid tool policy: {reason}")),
+
+                // Never execute a tool requiring mandatory approva;, until the central approval hook is implemented.
+                Ok(()) if policy.approval == ApprovalMode::Always => Err(anyhow!(
+                    "Execution blocked: explicit approval is required, \
+                        but the central approval hook is not connected yet"
+                )),
+
+                Ok(()) => operation().await,
+            },
         };
 
         let duration_ms = u64::try_from(timer.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -110,7 +116,7 @@ mod tests {
         let pipeline = ToolPipeline::default();
 
         let result = pipeline
-            .execute("test_tool", ToolPolicy::utility(), || async {
+            .execute("test_tool", Some(ToolPolicy::utility()), || async {
                 Ok("Hello from Goldy".to_string())
             })
             .await
@@ -133,7 +139,7 @@ mod tests {
         let pipeline = ToolPipeline::default();
 
         let result = pipeline
-            .execute("failing_tool", ToolPolicy::utility(), || async {
+            .execute("failing_tool", Some(ToolPolicy::utility()), || async {
                 anyhow::bail!("Intentional test failure");
             })
             .await;
@@ -154,13 +160,13 @@ mod tests {
         let pipeline = ToolPipeline::default();
 
         let _ = pipeline
-            .execute("tool_one", ToolPolicy::utility(), || async {
+            .execute("tool_one", Some(ToolPolicy::utility()), || async {
                 Ok("one".to_string())
             })
             .await;
 
         let _ = pipeline
-            .execute("tool_two", ToolPolicy::utility(), || async {
+            .execute("tool_two", Some(ToolPolicy::utility()), || async {
                 Ok("one".to_string())
             })
             .await;
@@ -170,5 +176,26 @@ mod tests {
         assert_eq!(events.len(), 4);
 
         assert_ne!(events[0].execution_id, events[2].execution_id);
+    }
+
+    #[tokio::test]
+    async fn unknown_tool_attempt_is_audited() {
+        let pipeline = ToolPipeline::default();
+
+        let result = pipeline
+            .execute("unknown_tool", None, || async {
+                Ok("This should never execute".to_string())
+            })
+            .await;
+
+        assert!(result.is_err());
+
+        let events = pipeline.audit_log().events().await;
+
+        assert_eq!(events.len(), 2);
+
+        assert!(matches!(events[0].kind, AuditEventType::Started));
+
+        assert!(matches!(events[1].kind, AuditEventType::Failed { .. }));
     }
 }

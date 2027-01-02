@@ -87,6 +87,9 @@ pub enum FilesystemAccessServiceError {
 
     #[error(transparent)]
     PathGuard(#[from] PathGuardError),
+
+    #[error("Requested directory scope is too broad: {0}")]
+    BroadAccessScope(String),
 }
 
 #[derive(Clone)]
@@ -121,6 +124,8 @@ impl FilesystemAccessService {
 
         // Resolve the requested directory locally.
         let canonical_directory = Self::resolve_directory(directory).await?;
+        Self::validate_access_scope(&canonical_directory).await?;
+
         let canonical_directory = self
             .path_guard
             .validate_existing(&canonical_directory)
@@ -279,6 +284,23 @@ impl FilesystemAccessService {
         }
 
         Ok(canonical_candidate)
+    }
+
+    async fn validate_access_scope(directory: &Path) -> Result<(), FilesystemAccessServiceError> {
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .ok_or(FilesystemAccessServiceError::HomeDirectoryUnavailable)?;
+
+        let home = tokio::fs::canonicalize(&home).await?;
+
+        // rejecting filesystem root and any directory that contains the entire home directory.
+        if directory == Path::new("/") || home.starts_with(directory) {
+            return Err(FilesystemAccessServiceError::BroadAccessScope(
+                directory.display().to_string(),
+            ));
+        }
+
+        Ok(())
     }
 }
 

@@ -95,8 +95,6 @@ impl Tool for RequestFilesystemAccessTool {
     }
 
     async fn call(&self, args: Self::Args) -> Result<Self::Output, Self::Error> {
-        let access_label = access_name(args.access);
-
         let outcome = self
             .service
             .request_access(&args.directory, args.access, &args.reason)
@@ -150,9 +148,6 @@ impl Tool for RequestFilesystemAccessTool {
                 message: "The user cancelled the filesystem access request. Do not access this directory.".to_string(),
             },
         };
-
-        let _ = access_label;
-
         Ok(output)
     }
 }

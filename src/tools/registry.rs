@@ -19,15 +19,18 @@ trait ErasedTool: Send + Sync {
     async fn execute(&self, raw_args: &str) -> Result<String>;
 }
 
-struct ToolAdapter<T>(T);
+struct ToolAdapter<T> {
+    tool: T,
+    policy: ToolPolicy,
+}
 
 #[async_trait]
 impl<T: Tool> ErasedTool for ToolAdapter<T> {
     fn defination(&self) -> Result<ChatCompletionTools> {
         let function = FunctionObjectArgs::default()
-            .name(self.0.name())
-            .description(self.0.description())
-            .parameters(self.0.parameters())
+            .name(self.tool.name())
+            .description(self.tool.description())
+            .parameters(self.tool.parameters())
             .build()?;
 
         Ok(ChatCompletionTools::Function(ChatCompletionTool {
@@ -36,13 +39,13 @@ impl<T: Tool> ErasedTool for ToolAdapter<T> {
     }
 
     fn policy(&self) -> ToolPolicy {
-        self.0.policy()
+        self.policy
     }
 
     async fn execute(&self, raw_args: &str) -> Result<String> {
         let args: T::Args = serde_json::from_str(raw_args).context("Invalid tool arguments")?;
 
-        let output = self.0.call(args).await.map_err(anyhow::Error::new)?;
+        let output = self.tool.call(args).await.map_err(anyhow::Error::new)?;
 
         let value = serde_json::to_value(output)?;
 
@@ -77,7 +80,7 @@ impl ToolRegistry {
             .validate()
             .map_err(|reason| anyhow!("Invalid policy for tool {name}: {reason}"))?;
 
-        let adapter = ToolAdapter(tool);
+        let adapter = ToolAdapter { tool, policy };
 
         self.tools.insert(name, Box::new(adapter));
 
@@ -89,15 +92,16 @@ impl ToolRegistry {
     }
 
     pub async fn execute(&self, name: &str, raw_args: &str) -> Result<String> {
-        let tool = self
-            .tools
-            .get(name)
-            .ok_or_else(|| anyhow!("Unknown tool: {name}"))?;
+        let tool = self.tools.get(name).map(|tool| tool.as_ref());
 
-        let policy = tool.policy();
+        let policy = tool.map(|registered_tool| registered_tool.policy());
 
         self.pipeline
-            .execute(name, policy, || async { tool.execute(raw_args).await })
+            .execute(name, policy, || async move {
+                let tool = tool.ok_or_else(|| anyhow!("Unknown tool: {name}"))?;
+
+                tool.execute(raw_args).await
+            })
             .await
     }
 

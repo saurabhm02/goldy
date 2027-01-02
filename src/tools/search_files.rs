@@ -53,7 +53,7 @@ impl Tool for SearchFilesTool {
     }
 
     fn description(&self) -> &'static str {
-        "Search filenames inside an approved directory. Matches are case-insensitive."
+        "Use search_file to search filenames and folder names. It does not search file contents."
     }
 
     fn parameters(&self) -> Value {

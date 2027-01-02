@@ -6,9 +6,7 @@ use std::sync::{
 use thiserror::Error;
 use tokio::sync::Mutex;
 
-use crate::interaction::{
-    self, ApprovalDecision, ApprovalRequest, InteractionError, UserInteraction,
-};
+use crate::interaction::{ApprovalDecision, ApprovalRequest, InteractionError, UserInteraction};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ApprovalOutcome {

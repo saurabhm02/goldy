@@ -45,13 +45,20 @@ pub enum FileToolError {
 
 impl ApprovedRoots {
     pub fn new(roots: Vec<PathBuf>) -> Result<Self> {
+        Self::new_with_access(roots, FilesystemAccess::ReadOnly)
+    }
+    pub fn new_with_access(roots: Vec<PathBuf>, access: FilesystemAccess) -> Result<Self> {
         if roots.is_empty() {
             bail!("At least one approved directory is required");
         }
 
+        if access == FilesystemAccess::Denied {
+            bail!("Cannot initialize an approved root with Denied access");
+        }
+
         let initial_grants = roots
             .into_iter()
-            .map(|root| PermissionGrant::new(root, FilesystemAccess::Modify))
+            .map(|root| PermissionGrant::new(root, access))
             .collect();
 
         let engine = PermissionEngine::new(initial_grants)?;
@@ -128,6 +135,30 @@ mod tests {
         let result = roots.resolve_existing(env_file.to_str().unwrap()).await;
 
         assert!(matches!(result, Err(FileToolError::PathGuard(_))));
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn default_approved_root_is_read_only() {
+        let root = std::env::temp_dir().join(format!("goldy-readonly-test-{}", std::process::id()));
+
+        std::fs::create_dir_all(&root).unwrap();
+
+        let file = root.join("main.rs");
+        std::fs::write(&file, "fn main() {}").unwrap();
+
+        let roots = ApprovedRoots::new(vec![root.clone()]).unwrap();
+
+        assert!(roots.resolve_existing(file.to_str().unwrap()).await.is_ok());
+
+        // Modifying should be denied.
+        assert!(
+            roots
+                .resolve_existing_for_modify(file.to_str().unwrap())
+                .await
+                .is_err()
+        );
 
         std::fs::remove_dir_all(root).unwrap();
     }

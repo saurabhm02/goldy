@@ -113,7 +113,7 @@ async fn main() -> anyhow::Result<()> {
         )
         .init();
 
-    let query = "List the files in my project root";
+    let query = "List the files in my Downloads folder";
     let user_msg: ChatCompletionRequestMessage = ChatCompletionRequestUserMessageArgs::default()
         .content(query.to_string())
         .build()?

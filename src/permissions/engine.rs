@@ -7,8 +7,6 @@ use std::{
 use thiserror::Error;
 use tokio::sync::RwLock;
 
-use crate::permissions::engine::FilesystemAccess::Modify;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FilesystemAccess {
     Denied,
